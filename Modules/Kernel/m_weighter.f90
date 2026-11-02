@@ -94,6 +94,12 @@ use, intrinsic :: ieee_arithmetic
                 call by_aoffset_range(weight,str2real(sublist(2)%s),str2real(sublist(3)%s))
             endif
 
+            ! if (index(list(i)%s,'dist:')>0) then !use window defined by distance
+            !     sublist=split(list(i)%s,o_sep=':')
+            !     call hud('Will weight traces by distance :'//sublist(2)%s//':'//sublist(3)%s)
+            !     call by_rz_range(weight,str2real(sublist(2)%s),str2real(sublist(3)%s))
+            ! endif
+
             if (index(list(i)%s,'rz_range')>0) then !use window defined by aoffset
                 sublist=split(list(i)%s,o_sep=':')
                 call hud('Will weight traces by rz range:'//sublist(2)%s//':'//sublist(3)%s)

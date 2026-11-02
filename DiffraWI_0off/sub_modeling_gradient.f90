@@ -192,10 +192,10 @@ use m_resampler
     type(t_correlate) :: a0_star_u0, a_star_u
 
     real,dimension(:,:),allocatable :: tmp_dsyn, gmwindow
-    real,dimension(:,:),allocatable :: dadj_refl, dres
+    real,dimension(:,:),allocatable :: dadj_refl
 
     ! character(:),allocatable :: s_job
-    ! real,dimension(:,:),allocatable :: Wdres
+    real,dimension(:,:),allocatable :: Wdres
     !real,dimension(:,:,:),allocatable :: Ddt2
     ! character(:),allocatable :: update_wavelet
     ! real,dimension(:,:),allocatable :: Rmu, Rdiff
@@ -229,10 +229,16 @@ use m_resampler
             call ppg%forward(fld_u)
             call fld_u%acquire;  call shot%write('Ru_',shot%dsyn)
 
-        enddo
+            call wei%update
+            ! call sepa%update
 
-        call mpiworld%barrier
+        enddo
         
+        call mpiworld%barrier
+
+        
+        call hud('----  Computing obj func & dadj  ----')
+
         if(mpiworld%is_master) then
         if(setup%get_str('DATA_NORM','DNORM',o_default='L2_grad')=='external') then
 
@@ -241,14 +247,13 @@ use m_resampler
                 'python3 '//setup%get_str('SCRIPT'), &
                 o_catch=.true.)
 
-            call alloc(dres,shot%nt,shls%nshots_2consider)
-            open(12,file=dir_out//'dres.bin',access='direct',recl=4*shls%nshots_2consider*shot%nt)
-            read(12,rec=1)dres
+            call alloc(Wdres,shot%nt,shls%nshots_2consider)
+            open(12,file=dir_out//'Wdres.bin',access='direct',recl=4*shls%nshots_2consider*shot%nt)
+            read(12,rec=1)Wdres
             close(12)
-
-            ! call wei%update
+            
             ! fobj%reflection = L2sq(0.5, shot%nrcv*shot%nt, wei%weight, dres, shot%dt)    
-            fobj%reflection = 0.5*sum( dres**2 )
+            fobj%reflection = 0.5*sum( Wdres**2 )
             call hud('fobj%reflection = '//num2str(fobj%reflection))
 
         endif
