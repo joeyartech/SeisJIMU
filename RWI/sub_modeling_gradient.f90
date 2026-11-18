@@ -264,6 +264,8 @@ use m_resampler
     type(t_S),dimension(:),allocatable,save :: S
     real,dimension(:,:),allocatable :: tmp_dsyn, gmwindow
 
+    character(len=1024) :: string
+
     ! character(:),allocatable :: s_job
     ! real,dimension(:,:),allocatable :: Wdres
     !real,dimension(:,:,:),allocatable :: Ddt2
@@ -362,6 +364,37 @@ shot%dadj(:,j)=shot%dadj(:,j)*S(i)%scale(j)
 enddo
 endif
 
+
+            case('external')
+                call wei%update
+                call sysio_write('wei%weight_'     //shot%sindex,wei%weight     ,shot%nt*shot%nrcv)
+                call sysio_write('sepa%nearoffset_'//shot%sindex,sepa%nearoffset,shot%nt*shot%nrcv)
+                call sysio_write('sepa%reflection_'//shot%sindex,sepa%reflection,shot%nt*shot%nrcv)
+                call sysio_write('sepa%diving_'    //shot%sindex,sepa%diving    ,shot%nt*shot%nrcv)
+
+                ! s_cmd='python3 '//setup%get_str('SCRIPT',o_mandatory=.true.)
+                call sysio_cmd('OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 '// &
+                    'python3 '//setup%get_str('SCRIPT')//' '//shot%sindex, &
+                    oif_catch=.true.,oif_parallel=.true.)
+
+                call alloc(shot%dadj,shot%nt,shot%nrcv)
+                call sysio_read(dir_out//'dadj_refl_'//shot%sindex,shot%dadj,shot%nt*shot%nrcv)
+
+
+                open(10,file=dir_out//'fobjs_'//shot%sindex//'.txt',status='old',action='read',iostat=ios)
+                
+                read(10,"(a)",iostat=ios) string
+                if (ios/=0) call error("cannot read 1st line",o_iproc=mpiworld%iproc)   
+                read(string,*,iostat=ios) tmp_value
+                fobj%reflection = fobj%reflection +tmp_value
+                
+                read(10,"(a)",iostat=ios) string
+                if (ios/=0) call error("cannot read 2nd line",o_iproc=mpiworld%iproc)   
+                read(string,*,iostat=ios) tmp_value
+                fobj%diving = fobj%diving +tmp_value
+
+                close(10)
+
             case default
                 call error('No DNORM specified!')
 
@@ -410,6 +443,12 @@ do j=1,shot%nrcv
 shot%dadj(:,j)=shot%dadj(:,j)*S(i)%scale(j)
 enddo
 endif
+
+
+            case('external')
+                call alloc(shot%dadj,shot%nt,shot%nrcv)
+                call sysio_read(dir_out//'dadj_div-refl_'//shot%sindex,shot%dadj,shot%nt*shot%nrcv)
+
 
             case default
                 call error('No DNORM specified!')

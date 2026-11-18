@@ -122,19 +122,31 @@ use m_setup
 
     end subroutine
 
-    subroutine sysio_cmd(cmd,o_wait,o_catch)
+    subroutine sysio_cmd(cmd,o_wait,oif_catch,oif_parallel)
         character(*) :: cmd
-        logical,optional :: o_wait, o_catch
+        logical,optional :: o_wait, oif_catch, oif_parallel
 
         call hud('Call '//cmd//' ...')
 
-        if(mpiworld%is_master) then
-            call execute_command_line(cmd,wait=either(o_wait,.true.,present(o_wait)),exitstat=ierr)
+        if(either(oif_parallel,.false.,present(oif_parallel))) then
+                call execute_command_line(cmd,wait=either(o_wait,.true.,present(o_wait)),exitstat=ierr)
 
-            if(present(o_catch)) then
-            if(o_catch.eqv..true. .and. ierr/=0) then
-                call error('sysio_cmd returned with error!')
-            endif
+                if(present(oif_catch)) then
+                if(oif_catch.eqv..true. .and. ierr/=0) then
+                    call error('sysio_cmd returned with error!',o_iproc=mpiworld%iproc)
+                endif
+                endif
+
+        else
+            if(mpiworld%is_master) then
+                call execute_command_line(cmd,wait=either(o_wait,.true.,present(o_wait)),exitstat=ierr)
+
+                if(present(oif_catch)) then
+                if(oif_catch.eqv..true. .and. ierr/=0) then
+                    call error('sysio_cmd returned with error!')
+                endif
+                endif
+
             endif
 
         endif
