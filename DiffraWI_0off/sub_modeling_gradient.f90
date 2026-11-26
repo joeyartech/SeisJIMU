@@ -199,6 +199,9 @@ use m_resampler
     !real,dimension(:,:,:),allocatable :: Ddt2
     ! character(:),allocatable :: update_wavelet
     ! real,dimension(:,:),allocatable :: Rmu, Rdiff
+
+    character(len=1024) :: string
+    
     
     !RWI misfit
     fobj%misfit=0.
@@ -242,18 +245,27 @@ use m_resampler
         if(mpiworld%is_master) then
         if(setup%get_str('DATA_NORM','DNORM',o_default='L2_grad')=='external') then
 
-            ! s_cmd='python3 '//setup%get_str('SCRIPT',o_mandatory=.true.)
             call sysio_cmd('OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 '// &
                 'python3 '//setup%get_str('SCRIPT'), &
-                o_catch=.true.)
+                oif_catch=.true.)
 
-            call alloc(Wdres,shot%nt,shls%nshots_2consider)
-            open(12,file=dir_out//'Wdres.bin',access='direct',recl=4*shls%nshots_2consider*shot%nt)
-            read(12,rec=1)Wdres
-            close(12)
+            ! call alloc(shot%dadj,shot%nt,shot%nrcv)
+            ! call sysio_read(dir_out//'dadj_refl_'//shot%sindex,shot%dadj,shot%nt*shot%nrcv)
+
+            open(10,file=dir_out//'misfit.txt',status='old',action='read',iostat=ios)
+
+            read(10,"(a)",iostat=ios) string
+            if (ios/=0) call error("cannot read 1st line",o_iproc=mpiworld%iproc)   
+            read(string,*,iostat=ios) tmp_value
+            fobj%reflection = fobj%reflection +tmp_value
             
-            ! fobj%reflection = L2sq(0.5, shot%nrcv*shot%nt, wei%weight, dres, shot%dt)    
-            fobj%reflection = 0.5*sum( Wdres**2 )
+            ! read(10,"(a)",iostat=ios) string
+            ! if (ios/=0) call error("cannot read 2nd line",o_iproc=mpiworld%iproc)   
+            ! read(string,*,iostat=ios) tmp_value
+            ! fobj%diving = fobj%diving +tmp_value
+
+            close(10)
+
             call hud('fobj%reflection = '//num2str(fobj%reflection))
 
         endif
