@@ -4,14 +4,16 @@ include ../../modules.inc
 
 
 src = \
-m_model.f90 \
-m_shotlist_$(ShotDec).f90 \
-m_shot.f90 \
-m_computebox.f90 \
-m_field.f90 \
-m_cpml_$(Solver).f90 \
-m_propagator_$(WaveEq)_$(Solver)_$(Order).f90 \
-m_Modeling.f90
+	m_model.f90 \
+	m_shotlist_batching.f90 \
+	m_shot.f90 \
+	m_computebox.f90 \
+	m_field.f90 \
+	m_correlate.f90 \
+	m_cpml.f90 \
+	m_$(Solver).f90 \
+	m_freesurface.f90 \
+	m_propagator_$(Propagator).f90
 
 
 all : $(src:.f90=.o)
@@ -20,5 +22,5 @@ all : $(src:.f90=.o)
 clean :
 	-rm *.o
 	@printf "\n"
-	-rm $(src:%.f90=$(mod_dir)%.mod) $(mod_dir)m_shotlist.mod $(mod_dir)m_cpml.mod $(mod_dir)m_propagator.mod $(mod_dir)m_modeling.mod $(mod_dir)m_propagator_WPI.mod
+	-rm $(src:%.f90=$(mod_dir)%.mod) $(mod_dir)m_shotlist.mod $(mod_dir)m_cpml.mod $(mod_dir)m_propagator.mod
 	@printf "\n"

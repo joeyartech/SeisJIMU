@@ -1,5 +1,14 @@
 module m_computebox
-use m_System
+use m_either
+use m_string
+use m_mpienv
+use m_message
+use m_arrayop
+use m_setup
+use m_sysio
+use m_checkpoint
+use m_suformat
+use m_math
 use m_model
 use m_shot
 
@@ -8,22 +17,25 @@ use m_shot
 !geometry of model & computebox
 !                                      ifx<---- nx ---->ilx
 !                                    ifz+~~~~~~~~~~~~~~~~+
-!       iox     iox+mx-1              ^ l   1      mx    l
+!                                     ^ l   1      mx    l
+!                                     | l   +-------+    l
+!       iox     iox+mx-1              | l   |   A   |    l
 !  ++====+-------+===========++       | l  1+-------+    l
-!  ||    | *     |           ||       | l   |       |    l
-!  || A  |   C   |     B     ||         l D |   C   |    l
-!  ||    |       |           ||      nz l   |       |    l
+!  ||    | *     |           ||         l   |       |    l
+!  || B  |   C   |     B     ||      nz l D |   C   |    l
 !  ||    |       |           ||         l   |       |    l
+!  ||    |       |           ||       | l   |       |    l
 !  ++====+-------+===========++       | l mz+-------+    l
 !                                     v l absorbinglayer l
-!       Model: A+B+C                 ilz+~~~~~~~~~~~~~~~~+
+!       Model: B+C+B                 ilz+~~~~~~~~~~~~~~~~+
 !       * source point
-!                                        Computebox: C+D
+!                                        Computebox: A+C+D
 
     real,dimension(4) :: add_aperture
     
     type,public :: t_computebox
 
+        integer :: nairlayer !thickness of A
         integer :: nabslayer !thickness of D
 
         !C's index in Model
@@ -32,18 +44,21 @@ use m_shot
         !C's index in Computebox
         integer :: mz,mx,my !=m%nz,nx,ny
         
-        !C+D's index in Computebox
+        !A+C+D's index in Computebox
         integer :: ifz,ifx,ify
         integer :: ilz,ilx,ily
         integer :: nz,nx,ny,n !>m%nz,nx,ny,n
 
         ! real :: cell_volume, cell_diagonal, cell_inv_diagonal
 
-        real velmin, velmax
+        real :: velmin=huge(1.), velmax=0.
 
-        real,dimension(:,:,:),allocatable :: vp,vs,rho
-        real,dimension(:,:,:),allocatable :: eps,del,eta
-        real,dimension(:,:,:),allocatable :: qp,qs
+        ! real,dimension(:,:,:),allocatable :: vp,vs,rho
+        ! real,dimension(:,:,:),allocatable :: eps,del,eta
+        ! real,dimension(:,:,:),allocatable :: qp,qs
+
+        real,dimension(:,:,:),allocatable :: mur,epsr,sgma
+        real,dimension(:,:,:),allocatable :: celerity
         
         real,dimension(:,:,:,:),allocatable :: grad, imag, engy, corr
         
@@ -68,15 +83,8 @@ use m_shot
         !add aperture; aperture default to whole model
         add_aperture=setup%get_reals('ADD_APERTURE',o_default='-99999 99999 -99999 99999')
 
-        ! self%cell_volume = m%dz*m%dx*m%dy
-
-        ! if(m%is_cubic) then
-        !     self%cell_diagonal=sqrt(m%dz**2+m%dx**2+m%dy**2)
-        !     self%cell_inv_diagonal=sqrt(m%dz**(-2) + m%dx**(-2) + m%dy**(-2))
-        ! else
-        !     self%cell_diagonal=sqrt(m%dz**2+m%dx**2)
-        !     self%cell_inv_diagonal=sqrt(m%dz**(-2) + m%dx**(-2))
-        ! endif
+        !thickness of A
+        self%nairlayer=setup%get_int('AIRLAYER_THICKNESS','NAIRL',o_default='10')
 
         !thickness of D = 
         !thickness of user given + thickness required by propagator
@@ -84,8 +92,11 @@ use m_shot
 
     end subroutine
     
-    subroutine project(self)
+    subroutine project(self,ois_background)
         class(t_computebox) :: self
+        logical,optional :: ois_background
+
+        real,dimension(:,:,:),allocatable :: tmp_imp
 
         !C's origin index in model
         self%ioz=1 !always from top of model
@@ -110,7 +121,7 @@ use m_shot
         self%ilx = self%mx + self%nabslayer
         self%ify = 1       - self%nabslayer
         self%ily = self%my + self%nabslayer
-        self%ifz = 1       - self%nabslayer
+        self%ifz = 1       - self%nabslayer - self%nairlayer
         self%ilz = self%mz + self%nabslayer
         
         !take care of y
@@ -137,75 +148,37 @@ use m_shot
             write(*,*)'  ioy,my:',self%ioy,self%my
         endif
 
-        !move this piece of code to m_propagator.f90
-        !as we need to write dsyn during modelings in WPI
-        ! !shift source-receiver positions by computebox origin
-        ! !then positions are 0-based inside computebox
-        ! !source side
-        ! associate(s=>shot%src)
-        !     s%iz=s%iz-self%ioz+1
-        !     s%ix=s%ix-self%iox+1
-        !     s%iy=s%iy-self%iox+1
-
-        !     s%ifz=s%ifz-self%ioz+1; s%ilz=s%ilz-self%ioz+1
-        !     s%ifx=s%ifx-self%iox+1; s%ilx=s%ilx-self%iox+1
-        !     s%ify=s%ify-self%ioy+1; s%ily=s%ily-self%ioy+1
-            
-        !     s%z=s%z-(self%ioz-1)*m%dz
-        !     s%x=s%x-(self%iox-1)*m%dx
-        !     s%y=s%y-(self%ioy-1)*m%dy
-        ! end associate
-
-        ! !receiver side
-        ! associate(r=>shot%rcv)
-        !     do i=1,shot%nrcv
-        !         r(i)%iz=r(i)%iz-self%ioz+1
-        !         r(i)%ix=r(i)%ix-self%iox+1
-        !         r(i)%iy=r(i)%iy-self%ioy+1
-
-        !         r(i)%ifz=r(i)%ifz-self%ioz+1; r(i)%ilz=r(i)%ilz-self%ioz+1
-        !         r(i)%ifx=r(i)%ifx-self%iox+1; r(i)%ilx=r(i)%ilx-self%iox+1
-        !         r(i)%ify=r(i)%ify-self%ioy+1; r(i)%ily=r(i)%ily-self%ioy+1
-
-        !         r(i)%z=r(i)%z-(self%ioz-1)*m%dz
-        !         r(i)%x=r(i)%x-(self%iox-1)*m%dx
-        !         r(i)%y=r(i)%y-(self%ioy-1)*m%dy
-        !     enddo
-        ! end associate
-
         !models in computebox
-        call m2cb(m%vp ,self%vp )
-        call m2cb(m%vs ,self%vs )
-        call m2cb(m%rho,self%rho)
-        call m2cb(m%eps,self%eps)
-        call m2cb(m%del,self%del)
-        call m2cb(m%eta,self%eta)
-        call m2cb(m%qp ,self%qp )
-        call m2cb(m%qs ,self%qs )
-
-        self%velmin=minval(self%vp)
-        if(allocated(self%vs)) then
-            self%velmin=min( self%velmin, minval(self%vs,self%vs>0.) )
+        if(either(ois_background,.false.,present(ois_background))) then
+            call m2cb(m%epsr0,self%epsr,1.)
+            call m2cb(m%mur0, self%mur, 1.)
+        else
+            call m2cb(m%epsr,self%epsr,1.)
+            call m2cb(m%mur, self%mur, 1.)
         endif
+        call m2cb(m%sgma,self%sgma,0.)
 
-        self%velmax=maxval(self%vp)
-        if(allocated(self%eps)) then
-            self%velmax=max( self%velmax, maxval(self%vp*sqrt(1.+2*self%eps)) )  !I don't think negative epsilon value can play a role here..
-        endif
+        call alloc(self%celerity ,[cb%ifz,cb%ilz],[cb%ifx,cb%ilx],[cb%ify,cb%ily])
+        self%celerity = r_c0/sqrt(self%epsr*self%mur)
+        
+        self%velmin=minval(self%celerity)
+        self%velmax=maxval(self%celerity)
 
         call hud('Computebox value ranges:')
         if(mpiworld%is_master) then
-                                    write(*,*)'vp' ,minval(self%vp),maxval(self%vp)
-            if(allocated(self%vs )) write(*,*)'vs' ,minval(self%vs),maxval(self%vs)
-                                    write(*,*)'rho',minval(self%rho),maxval(self%rho)
-                                    write(*,*)'ip' ,minval(self%vp*self%rho),maxval(self%vp*self%rho)
-            if(allocated(self%eps)) write(*,*)'eps',minval(self%eps),maxval(self%eps)
-            if(allocated(self%del)) write(*,*)'del',minval(self%del),maxval(self%del)
+            write(*,*)'epsr',minval(self%epsr    (1:cb%mz,:,:)),maxval(self%epsr    (1:cb%mz,:,:)), minval(self%epsr),    maxval(self%epsr)
+            write(*,*)'mur', minval(self%mur     (1:cb%mz,:,:)),maxval(self%mur     (1:cb%mz,:,:)), minval(self%mur ),    maxval(self%mur )
+            write(*,*)'cel', minval(self%celerity(1:cb%mz,:,:)),maxval(self%celerity(1:cb%mz,:,:)), minval(self%celerity),maxval(self%celerity)
+            call alloc(tmp_imp,[cb%ifz,cb%ilz],[cb%ifx,cb%ilx],[cb%ify,cb%ily])
+            tmp_imp = sqrt((r_mu0/r_eps0)*(self%mur/self%epsr))
+            write(*,*)'imp', minval(tmp_imp  (1:cb%mz,:,:)),maxval(tmp_imp  (1:cb%mz,:,:)), minval(tmp_imp),  maxval(tmp_imp)
+            write(*,*)'sgma',minval(self%sgma(1:cb%mz,:,:)),maxval(self%sgma(1:cb%mz,:,:)), minval(self%sgma),maxval(self%sgma)
+            
         end if
 
     end subroutine
     
-    subroutine m2cb(big,small)
+    subroutine m2cb(big,small,air_value)
         real,dimension(:,:,:),allocatable :: big, small
        
         if(.not.allocated(big)) return
@@ -220,8 +193,10 @@ use m_shot
                 cb%ioy:cb%ioy+cb%my-1)
 
         !values in boundary layers
+        !!air
+        do iz=0,-cb%nairlayer+1,-1         ; small(iz,:,:)=air_value    ; enddo
         !!top
-        do iz=cb%ifz ,0      ; small(iz,:,:)=small(1    ,:,:) ; enddo
+        do iz=cb%ifz,cb%ifz+cb%nabslayer-1 ; small(iz,:,:)=small(cb%ifz+cb%nabslayer,:,:) ; enddo
         !!bottom
         do iz=cb%mz+1,cb%ilz ; small(iz,:,:)=small(cb%mz,:,:) ; enddo
         !!left
@@ -238,10 +213,10 @@ use m_shot
     subroutine project_back(self)
         class(t_computebox) :: self
         
-        call cb2m(m%gradient,cb%grad)
-        call cb2m(m%image   ,cb%imag)
-        call cb2m(m%energy  ,cb%engy)
-        call cb2m(m%correlate,cb%corr)
+        ! call cb2m(correlation_gradient,cb%grad)
+        ! !call cb2m(m%image   ,cb%imag)
+        ! call cb2m(m%energy  ,cb%engy)
+        ! call cb2m(m%correlate,cb%corr)
 
         call final(self)
 
@@ -251,6 +226,7 @@ use m_shot
         real,dimension(:,:,:,:),allocatable :: big, small
 
         if(.not. allocated(small)) return
+        if(.not. allocated(big  )) return
 
         call alloc(big,m%nz,m%nx,m%ny,size(small,4),oif_protect=.true.)
 
@@ -266,9 +242,8 @@ use m_shot
     subroutine final(self)
         type(t_computebox) :: self
 
-        call dealloc(self%vp, self%vs, self%rho)
-        call dealloc(self%eps,self%del,self%eta)
-        call dealloc(self%qp,self%qs)
+        call dealloc(self%epsr,self%mur, self%sgma)
+        call dealloc(self%celerity)
         call dealloc(self%grad,self%imag,self%engy)
 
     end subroutine

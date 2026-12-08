@@ -1,5 +1,5 @@
 module m_field
-use m_System
+include '../System/general.h'
 use m_resampler
 use m_model
 use m_shot
@@ -8,90 +8,50 @@ use m_computebox
 use, intrinsic :: ieee_arithmetic
 
     private
-    
-    public :: field_init
 
-    !boundary components for wavefield recontruction
-    type t_boundary
+    public :: field_init,field_boundary_transport
 
-        real,dimension(:,:),allocatable :: vz_top,  vz_bot
-        real,dimension(:,:),allocatable :: vx_left, vx_right
-        real,dimension(:,:),allocatable :: vy_front,vy_rear
-        real,dimension(:,:),allocatable :: vx_top,vx_bot,vz_left,vz_right
+    interface field_boundary_transport
+        module procedure bnd3d_scalar
+        module procedure bnd3d_vector
+        module procedure bnd2d_vector
+    end interface
 
-    end type
-
-    !fields
     type,public :: t_field
 
         character(:),allocatable :: name
 
         !adjointness
         logical :: is_adjoint
-        
-        !wavefield components in computation domain
-        real,dimension(:,:,:),allocatable :: vz,vx,vy !velocities
-        real,dimension(:,:,:),allocatable :: szz,szx,szy !stress tensor
-        real,dimension(:,:,:),allocatable ::     sxx,sxy
-        real,dimension(:,:,:),allocatable ::         syy
-        real,dimension(:,:,:),allocatable :: shh !szz, sxx or syy
-        real,dimension(:,:,:),allocatable :: p !negated pressure
-        !N.B. pressure is defined >0 for inward stress, but here tobe compatible with szz etc, p is defined >0 for outward stress
 
         !boundary components for wavefield recontruction
-        logical :: if_will_reconstruct=.false.
-        type(t_boundary) :: bnd
+        logical :: if_will_reconstruct
 
-        !cpml components for absorbing boundary wavefield
-        real,dimension(:,:,:),allocatable :: dvz_dz,dvz_dx,dvz_dy
-        real,dimension(:,:,:),allocatable :: dvx_dz,dvx_dx,dvx_dy
-        real,dimension(:,:,:),allocatable :: dvy_dz,dvy_dx,dvy_dy
-        
-        real,dimension(:,:,:),allocatable :: dszz_dz,dszx_dz
-        real,dimension(:,:,:),allocatable :: dszx_dx,dsxx_dx        
-        real,dimension(:,:,:),allocatable :: dshh_dz,dshh_dx,dshh_dy
-        real,dimension(:,:,:),allocatable :: dp_dz,dp_dx,dp_dy
+        !shear components
+        logical :: if_shear
 
-        !source time function
-        ! real,dimension(:,:),allocatable :: fz,fx,fy !forces
-        ! real,dimension(:,:),allocatable :: mzz,mzx,mzy !moments
-        ! real,dimension(:,:),allocatable ::     mxx,mxy
-        ! real,dimension(:,:),allocatable ::         myy
-        ! real,dimension(:,:),allocatable :: mhh,p
-        real,dimension(:,:),allocatable :: wavelet
-
-        !synthetic seismograms (receiver time function)
-        real,dimension(:,:),allocatable :: seismo
-        
         !blooming
         integer,dimension(:,:),allocatable :: bloom
 
-        !snapshot
+        !source time function
+        real,dimension(:,:),allocatable :: wavelet
+
+        !synthetic seismograms
+        real,dimension(:,:),allocatable :: seismo
 
         contains
-        ! procedure :: init
+        procedure :: init
         procedure :: init_bloom
-        procedure :: init_boundary
         procedure :: reinit
         procedure :: check_value
         procedure :: ignite
         procedure :: acquire
         procedure :: write
-        procedure :: write_ext
-        procedure :: boundary_transport
-        final :: final
-        
-        procedure :: is_registered
-        procedure :: register
 
     end type
 
-    !propagator's nt, dt
-    integer :: nt
-    real :: dt
-
-    !shear components
-    logical :: if_shear
+    integer nt
+    real dt
 
     !bloombox
     logical :: if_bloom
@@ -101,20 +61,21 @@ use, intrinsic :: ieee_arithmetic
     logical :: if_snapshot
     type(t_string),dimension(:),allocatable :: snapshot
     integer :: i_snapshot, n_snapshot
-    
+
     contains
-    
-    subroutine field_init(if_shear_in,nt_in,dt_in)
-        logical if_shear_in
 
-        logical,save :: is_first_in=.true.
+    subroutine field_init(self,nt_in,dt_in)
+        class(t_field) :: self
 
-        if_shear=if_shear_in
+        logical,save :: is_first_call=.true.
+
         nt=nt_in
         dt=dt_in
 
+        if_bloom=setup%get_bool('IF_BLOOM',o_default='T')
+
         !snapshot
-        snapshot=setup%get_strs('SNAPSHOT')
+        snapshot=setup%get_strs('SNAPSHOT','SNAP')
         if_snapshot=size(snapshot)>0 .and. mpiworld%is_master
         if(if_snapshot) then
             n_snapshot=setup%get_int('REF_NUMBER_SNAPSHOT','NSNAPSHOT',o_default='50')
@@ -122,30 +83,28 @@ use, intrinsic :: ieee_arithmetic
             i_snapshot=ceiling(nt*1./n_snapshot)
 
             !rm existing snap files
-            if(is_first_in) then
+            if(is_first_call) then
                 call sysio_rm('snap*')
-                is_first_in=.false.
+                is_first_call=.false.
             endif
 
         endif
 
     end subroutine
 
-    ! subroutine init(self,name)
-    !     class(t_field) :: self
-    !     character(*) :: name
+    subroutine init(self,name)
+        class(t_field) :: self
+        character(*) :: name
 
-    !     self%name=name
+        self%name=name
 
-    ! end subroutine
+    end subroutine
 
     subroutine init_bloom(self)
         class(t_field) :: self
 
         !blooming
         call alloc(self%bloom,6,nt)
-
-        if_bloom=setup%get_bool('IF_BLOOM',o_default='T')      
 
         if(if_bloom) then
             !directional maximum propagation distance per time step
@@ -154,12 +113,12 @@ use, intrinsic :: ieee_arithmetic
             disty = cb%velmax * dt / m%dy
 
             if(.not.self%is_adjoint) then
-                self%bloom(1,1)=max(shot%src%iz -initial_half_bloomwidth, cb%ifz)
-                self%bloom(2,1)=min(shot%src%iz +initial_half_bloomwidth, cb%ilz)
-                self%bloom(3,1)=max(shot%src%ix -initial_half_bloomwidth, cb%ifx)
-                self%bloom(4,1)=min(shot%src%ix +initial_half_bloomwidth, cb%ilx)
-                self%bloom(5,1)=max(shot%src%iy -initial_half_bloomwidth, cb%ify)
-                self%bloom(6,1)=min(shot%src%iy +initial_half_bloomwidth, cb%ily)
+                self%bloom(1,1)=max(shot%src%iz-cb%ioz -initial_half_bloomwidth, cb%ifz)
+                self%bloom(2,1)=min(shot%src%iz-cb%ioz +initial_half_bloomwidth, cb%ilz)
+                self%bloom(3,1)=max(shot%src%ix-cb%iox -initial_half_bloomwidth, cb%ifx)
+                self%bloom(4,1)=min(shot%src%ix-cb%iox +initial_half_bloomwidth, cb%ilx)
+                self%bloom(5,1)=max(shot%src%iy-cb%ioy -initial_half_bloomwidth, cb%ify)
+                self%bloom(6,1)=min(shot%src%iy-cb%ioy +initial_half_bloomwidth, cb%ily)
                 do it=2,nt
                     self%bloom(1,it)=max(nint(self%bloom(1,1)-it*distz),cb%ifz) !bloombox ifz
                     self%bloom(2,it)=min(nint(self%bloom(2,1)+it*distz),cb%ilz) !bloombox ilz
@@ -168,14 +127,14 @@ use, intrinsic :: ieee_arithmetic
                     self%bloom(5,it)=max(nint(self%bloom(5,1)-it*disty),cb%ify) !bloombox ify
                     self%bloom(6,it)=min(nint(self%bloom(6,1)+it*disty),cb%ily) !bloombox ily
                 enddo
-            
+
             else
-                self%bloom(1,nt)=max(minval(shot%rcv(:)%iz) -initial_half_bloomwidth, cb%ifz)
-                self%bloom(2,nt)=min(maxval(shot%rcv(:)%iz) +initial_half_bloomwidth, cb%ilz)
-                self%bloom(3,nt)=max(minval(shot%rcv(:)%ix) -initial_half_bloomwidth, cb%ifx)
-                self%bloom(4,nt)=min(maxval(shot%rcv(:)%ix) +initial_half_bloomwidth, cb%ilx)
-                self%bloom(5,nt)=max(minval(shot%rcv(:)%iy) -initial_half_bloomwidth, cb%ify)
-                self%bloom(6,nt)=min(maxval(shot%rcv(:)%iy) +initial_half_bloomwidth, cb%ily)
+                self%bloom(1,nt)=max(minval(shot%rcv(:)%iz)-cb%ioz -initial_half_bloomwidth, cb%ifz)
+                self%bloom(2,nt)=min(maxval(shot%rcv(:)%iz)-cb%ioz +initial_half_bloomwidth, cb%ilz)
+                self%bloom(3,nt)=max(minval(shot%rcv(:)%ix)-cb%iox -initial_half_bloomwidth, cb%ifx)
+                self%bloom(4,nt)=min(maxval(shot%rcv(:)%ix)-cb%iox +initial_half_bloomwidth, cb%ilx)
+                self%bloom(5,nt)=max(minval(shot%rcv(:)%iy)-cb%ioy -initial_half_bloomwidth, cb%ify)
+                self%bloom(6,nt)=min(maxval(shot%rcv(:)%iy)-cb%ioy +initial_half_bloomwidth, cb%ily)
                 do it=nt-1,1,-1
                     it_fwd=nt-it+1
                     self%bloom(1,it)=max(nint(self%bloom(1,nt)-it_fwd*distz),cb%ifz) !bloombox ifz
@@ -202,172 +161,71 @@ use, intrinsic :: ieee_arithmetic
 
     end subroutine
 
-    subroutine init_boundary(self)
-        class(t_field) :: self
-        !save 3 grid points, for 4th order FD only
-        !different indexing
-        n=3*cb%mx*cb%my
-        call alloc(self%bnd%vz_top,n,nt)
-        call alloc(self%bnd%vz_bot,n,nt)
-        if(if_shear) then
-            call alloc(self%bnd%vx_top,n,nt)
-            call alloc(self%bnd%vx_bot,n,nt)
-        endif
-        
-        n=cb%mz*3*cb%my
-        call alloc(self%bnd%vx_left, n,nt)
-        call alloc(self%bnd%vx_right,n,nt)
-        if(if_shear) then
-            call alloc(self%bnd%vz_left, n,nt)
-            call alloc(self%bnd%vz_right,n,nt)
-        endif
-
-        if(m%is_cubic) then
-            n=cb%mz*cb%mx*3
-            call alloc(self%bnd%vy_front,n,nt)
-            call alloc(self%bnd%vy_rear, n,nt)
-        endif
-
-    end subroutine
-
     subroutine reinit(self)
         class(t_field) :: self
-                                        self%dvz_dz=0.
-                                        self%dvx_dx=0.
-            if(allocated(self%dvy_dy))  self%dvy_dy=0.
-                        
-            if(allocated(self%dvz_dx))  self%dvz_dx=0.
-            if(allocated(self%dvx_dz))  self%dvx_dz=0.
-
-            if(allocated(self%dp_dz))   self%dp_dz=0.
-            if(allocated(self%dp_dx))   self%dp_dx=0.
-            if(allocated(self%dp_dy))   self%dp_dy=0.
-
-            if(allocated(self%dszz_dz)) self%dszz_dz=0.
-            if(allocated(self%dshh_dx)) self%dshh_dx=0.
-            if(allocated(self%dshh_dy)) self%dshh_dy=0.
-
-            if(allocated(self%dsxx_dx)) self%dsxx_dx=0.
-            if(allocated(self%dszx_dz)) self%dszx_dz=0.
-            if(allocated(self%dszx_dx)) self%dszx_dx=0.
 
     end subroutine
-    
-    subroutine check_value(self)
+
+    subroutine check_value(self,array)
         class(t_field) :: self
-        
-        if(mpiworld%is_master) write(*,*) self%name//' minmax values:',minval(self%vz),maxval(self%vz)
-        
-        if(any(.not. ieee_is_finite(self%vz))) then
+        real,dimension(:,:,:) :: array
+
+        if(mpiworld%is_master) write(*,*) self%name//' minmax values:',minval(array),maxval(array)
+
+        if(any(.not. ieee_is_finite(array))) then
             call error(self%name//' values become Infinity on '//shot%sindex//' !!')
         endif
-        if(any(ieee_is_nan(self%vz))) then
+        if(any(ieee_is_nan(array))) then
             call error(self%name//' values become NaN on '//shot%sindex//' !!')
         endif
-        
-    end subroutine
-        
-    subroutine write(self,it,o_suffix)
-        class(t_field) :: self
-        character(*),optional :: o_suffix
-
-        character(:),allocatable :: suf
-
-        suf=either(o_suffix,'',present(o_suffix))
-
-        if(if_snapshot) then
-
-            if(it==1 .or. mod(it,i_snapshot)==0 .or. it==nt) then
-                do i=1,size(snapshot)
-                    select case (snapshot(i)%s)
-                    case ('vz')
-                        call sysio_write('snap_'//self%name//'%vz'//suf,self%vz,size(self%vz),o_mode='append')
-                    case ('vx')
-                        call sysio_write('snap_'//self%name//'%vx'//suf,self%vx,size(self%vx),o_mode='append')
-                    case ('vy')
-                        call sysio_write('snap_'//self%name//'%vx'//suf,self%vy,size(self%vy),o_mode='append')
-                        
-                    case ('p')
-                        call sysio_write('snap_'//self%name//'%p'//suf,self%p,size(self%p),o_mode='append')
-                    case ('szz')
-                        call sysio_write('snap_'//self%name//'%szz'//suf,self%szz,size(self%szz),o_mode='append')
-                    case ('sxx')
-                        call sysio_write('snap_'//self%name//'%sxx'//suf,self%sxx,size(self%sxx),o_mode='append')
-                    case ('szx')
-                        call sysio_write('snap_'//self%name//'%szx'//suf,self%szx,size(self%szx),o_mode='append')
-                    end select
-                enddo
-            endif
-
-        endif
 
     end subroutine
 
-    subroutine write_ext(self,it,name,data,n)
-        class(t_field) :: self
-        character(*),optional :: name
-        real,dimension(n) :: data
-
-        if(if_snapshot) then
-
-            if(it==1 .or. mod(it,i_snapshot)==0 .or. it==nt) then
-                call sysio_write('snap_'//name,data,n,o_mode='append')
-            endif
-
-        endif
-
-    end subroutine
- 
     subroutine ignite(self,o_wavelet)
         class(t_field) :: self
         real,dimension(:,:),optional :: o_wavelet !use external wavelet instead of shot%wavelet or %dadj
 
-        !add adjoint source
-        if(self%is_adjoint) then
+        nr=either(shot%nrcv,1,self%is_adjoint)
+        call alloc(self%wavelet,nr,nt)
 
-            if(present(o_wavelet)) then
-                if(all(shape(o_wavelet)==[nt,shot%nrcv])) then
-                    self%wavelet=transpose(o_wavelet)
-                else
-                    call hud('shape(o_wavelet) = '    //strcat(nums2strs(shape(o_wavelet))))
-                    call hud('required shape = '//num2str(nt)//' , '//num2str(shot%nrcv))
-                    call error('External o_wavelet do NOT have the required shape!')
-                endif
-
-            else
-                call alloc(self%wavelet,shot%nrcv,nt)
-                do i=1,shot%nrcv !implicit transpose
-                    call resampler(shot%dadj(:,i),self%wavelet(i,:),1,&
-                                    din=shot%dt,nin=shot%nt,&
-                                    dout=dt,nout=nt)
-                enddo
-                
+        !w/ o_wavelet
+        if(present(o_wavelet)) then
+            if(size(o_wavelet,2)/=nr) then
+                call hud('size(o_wavelet,2) vs required size = '//num2str(size(o_wavelet,2))//' vs '//num2str(nr))
+                call error('field%ignite: External o_wavelet do NOT have the required shape!')
             endif
 
-            self%wavelet=self%wavelet*dt/m%cell_volume
+            if(size(o_wavelet,1)/=nt) then
+                call hud('size(o_wavelet,1) vs required size = '//num2str(size(o_wavelet,1))//' vs '//num2str(nt))
+                call warn('field%ignite: Resample o_wavelet to have the required size!')
+                 do i=1,nr !implicit transpose
+                    self%wavelet(i,:) = resampler(o_wavelet(:,i), 1,&
+                        din=shot%dt, nin=size(o_wavelet,1),&
+                        dout=dt, nout=nt)
+                enddo
+
+            else
+                self%wavelet=transpose(o_wavelet)
+
+            endif
 
             return
 
         endif
 
-        !add source
-            if(present(o_wavelet)) then
-                if(all(shape(o_wavelet)==[nt,1])) then
-                    self%wavelet=transpose(o_wavelet)
-                else
-                    call hud('shape(o_wavelet) = '//strcat(nums2strs(shape(o_wavelet))))
-                    call hud('required shape = '//num2str(nt)//', 1')
-                    call error('External o_wavelet do NOT have the required shape!')
-                endif
+        !w/o o_wavelet
+        if(self%is_adjoint) then
+            do i=1,shot%nrcv !implicit transpose
+                self%wavelet(i,:) = resampler(shot%dadj(:,i), 1,&
+                    din=shot%dt, nin=shot%nt,&
+                    dout=dt, nout=nt)
+            enddo
 
-            else
-                call alloc(self%wavelet,1,nt)
-                call resampler(shot%wavelet,self%wavelet(1,:),1,&
-                                din=shot%dt,nin=shot%nt,&
-                                dout=dt,nout=nt)
-            endif
-
-            self%wavelet=self%wavelet*dt/m%cell_volume
+        else
+            self%wavelet(1,:) = resampler(shot%wavelet, 1,&
+                din=shot%dt, nin=shot%nt,&
+                dout=dt, nout=nt)
+        endif
 
     end subroutine
 
@@ -376,223 +234,192 @@ use, intrinsic :: ieee_arithmetic
         real,dimension(:,:),allocatable,optional :: o_seismo
 
         if(present(o_seismo)) then
-            o_seismo=transpose(self%seismo)
+            call alloc(o_seismo,shot%nt,shot%nrcv)
+            do i=1,shot%nrcv
+                o_seismo(:,i) = resampler(self%seismo(i,:), 1,&
+                    din=dt, nin=nt,&
+                    dout=shot%dt, nout=shot%nt)
+            enddo
 
         else
 
             call alloc(shot%dsyn,shot%nt,shot%nrcv)
             do i=1,shot%nrcv
-                call resampler(self%seismo(i,:),shot%dsyn(:,i),1,&
-                                din=dt,nin=nt,&
-                                dout=shot%dt,nout=shot%nt)
+                shot%dsyn(:,i) = resampler(self%seismo(i,:), 1,&
+                    din=dt, nin=nt,&
+                    dout=shot%dt, nout=shot%nt)
             enddo
 
         endif
 
     end subroutine
-        
-    subroutine boundary_transport(self,action,it)
+
+    subroutine write(self,array,scomp,suffix,o_it)
         class(t_field) :: self
+        real,dimension(:,:,:) :: array
+        character(*) :: scomp
+        character(*) :: suffix
+        integer,optional :: o_it
+
+        logical if_write
+
+        if(.not.if_snapshot) return
+
+        if(.not.allocated(array)) return
+
+        if_write=.false.
+        do i=1,size(snapshot)
+            if(snapshot(i)%s==scomp) then
+                if_write=.true.
+                break
+            endif
+        enddo
+        if(.not.if_write) return
+
+        if(.not.present(o_it)) then
+            call sysio_write('snap_'//self%name//'%'//scomp//suffix,array,cb%n,o_mode='append')
+            return
+        endif
+
+        if(o_it==1 .or. mod(o_it,i_snapshot)==0 .or. o_it==nt) then
+            call sysio_write('snap_'//self%name//'%'//scomp//suffix,array,cb%n,o_mode='append')
+        endif
+
+    end subroutine
+
+    subroutine bnd2d_vector(action,z,x,top,bot,left,rite,it) !2+4=6 arrays
         character(4) :: action
         integer :: it
-        
+
+        real,dimension(cb%n) :: z,x
+        real,dimension(*),optional :: top,bot,left,rite
+
+        nz=cb%mz
+        nx=cb%mx
+
+            !top
+            call copy(action,z,top(:,it),  [1,3],    [1,nx],[1,ny])
+            !bottom
+            call copy(action,z,bot(:,it),  [nz-1,nz+1],[1,nx],[1,ny])
+            !left
+            call copy(action,x,left(:,it), [1,nz],[1,3],      [1,ny])
+            !right
+            call copy(action,x,rite(:,it), [1,nz],[nx-1,nx+1],[1,ny])
+
+        ! !old code for shear part
+        ! if(if_shear) then
+        !     if(m%is_cubic) then
+        !     else
+        !         !top
+        !         call copy(action,self%x,self%bnd%x_top(:,it),  [1,3],    [1,nx],[1,1])
+        !         !bottom
+        !         call copy(action,self%x,self%bnd%x_bot(:,it),  [nz-2,nz  ],[1,nx],[1,1])
+        !         !left
+        !         call copy(action,self%z,self%bnd%z_left(:,it), [1,nz],[1,3],    [1,1])
+        !         !right
+        !         call copy(action,self%z,self%bnd%z_right(:,it),[1,nz],[nx-2,nx  ],[1,1])
+        !     endif
+        ! endif
+
+    end subroutine
+
+    subroutine bnd3d_vector(action,z,x,y,top,bot,left,rite,frnt,rear,it) !3+6=9 arrays
+        character(4) :: action
+        integer :: it
+
+        real,dimension(cb%n) :: z,x
+        real,dimension(*),optional :: y
+        real,dimension(*),optional :: top,bot,left,rite,frnt,rear
+
         nz=cb%mz
         nx=cb%mx
         ny=cb%my
-        if(m%is_cubic) then
+        if(m%is_cubic) ny=1
+
             !top
-            call copy(action,self%vz,self%bnd%vz_top(:,it),  [1,3],    [1,nx],[1,ny])  !old version: [0,2],[1,nx],[1,nx]
+            call copy(action,z,top(:,it),  [1,3],    [1,nx],[1,ny])
             !bottom
-            call copy(action,self%vz,self%bnd%vz_bot(:,it),  [nz-1,nz+1],[1,nx],[1,ny])  !old version: [nz,nz+2],[1,nx],[1,nx]
+            call copy(action,z,bot(:,it),  [nz-1,nz+1],[1,nx],[1,ny])
             !left
-            call copy(action,self%vx,self%bnd%vx_left(:,it), [1,nz],[1,3],    [1,ny])
+            call copy(action,x,left(:,it), [1,nz],[1,3],      [1,ny])
             !right
-            call copy(action,self%vx,self%bnd%vx_right(:,it),[1,nz],[nx-1,nx+1],[1,ny])
+            call copy(action,x,rite(:,it), [1,nz],[nx-1,nx+1],[1,ny])
+        if(.not.m%is_cubic) then
             !front
-            call copy(action,self%vy,self%bnd%vy_front(:,it),[1,nz],[1,nx],[1,3])
+            call copy(action,y,frnt(:,it),[1,nz],[1,nx],[1,3])
             !rear
-            call copy(action,self%vy,self%bnd%vy_rear(:,it), [1,nz],[1,nx],[ny-1,ny+1])
-        else
-            !top
-            call copy(action,self%vz,self%bnd%vz_top(:,it),  [1,3],    [1,nx],[1,1])
-            !bottom
-            call copy(action,self%vz,self%bnd%vz_bot(:,it),  [nz-1,nz+1],[1,nx],[1,1])
-            !left
-            call copy(action,self%vx,self%bnd%vx_left(:,it), [1,nz],[1,3],    [1,1])
-            !right
-            call copy(action,self%vx,self%bnd%vx_right(:,it),[1,nz],[nx-1,nx+1],[1,1])
+            call copy(action,y,rear(:,it), [1,nz],[1,nx],[ny-1,ny+1])
         endif
 
-        !shear part
-        if(if_shear) then
-            if(m%is_cubic) then
-            else
-                !top
-                call copy(action,self%vx,self%bnd%vx_top(:,it),  [1,3],    [1,nx],[1,1])
-                !bottom
-                call copy(action,self%vx,self%bnd%vx_bot(:,it),  [nz-2,nz  ],[1,nx],[1,1])
-                !left
-                call copy(action,self%vz,self%bnd%vz_left(:,it), [1,nz],[1,3],    [1,1])
-                !right
-                call copy(action,self%vz,self%bnd%vz_right(:,it),[1,nz],[nx-2,nx  ],[1,1])
-            endif
-        endif
-        
     end subroutine
-    
+
+    subroutine bnd3d_scalar(action,p,top,bot,left,rite,frnt,rear,it) !1+6=7 arrays
+        character(4) :: action
+        integer :: it
+
+        real,dimension(cb%n) :: p
+        real,dimension(*),optional :: top,bot,left,rite,frnt,rear
+
+        nz=cb%mz
+        nx=cb%mx
+        ny=cb%my
+        if(m%is_cubic) ny=1
+
+            !top
+            call copy(action,p,top(:,it),  [1,3],      [1,nx],[1,ny])
+            !bottom
+            call copy(action,p,bot(:,it),  [nz-1,nz+1],[1,nx],[1,ny])
+            !left
+            call copy(action,p,left(:,it), [1,nz],[1,3],      [1,ny])
+            !right
+            call copy(action,p,rite(:,it), [1,nz],[nx-1,nx+1],[1,ny])
+        if(.not.m%is_cubic) then
+            !front
+            call copy(action,p,frnt(:,it),[1,nz],[1,nx],[1,3])
+            !rear
+            call copy(action,p,rear(:,it), [1,nz],[1,nx],[ny-1,ny+1])
+        endif
+
+    end subroutine
+
     subroutine copy(action,v,bv,iiz,iix,iiy)
         character(4) :: action
         real,dimension(cb%n) :: v
         real,dimension(*) :: bv
         integer,dimension(2),intent(in) :: iiz,iix,iiy
-        
+
         ifz=iiz(1); ilz=iiz(2)
         ifx=iix(1); ilx=iix(2)
         ify=iiy(1); ily=iiy(2)
-        
+
         nnz=iiz(2)-iiz(1)+1
         nnx=iix(2)-iix(1)+1
         nny=iiy(2)-iiy(1)+1
-        
+
         if(action=='save') then !save
             do iy=ify,ily
             do ix=ifx,ilx
             do iz=ifz,ilz
                 i = (iz-cb%ifz) + (ix-cb%ifx)*cb%nz + (iy-cb%ify)*cb%nz*cb%nx +1 !field indexing
                 k = (iz-ifz)    + (ix-ifx)*nnz      + (iy-ify)*nnz*nnx +1 !boundary_field indexing
-                
+
                 bv(k) = v(i)
             enddo
             enddo
             enddo
-            
+
         else !load
             do iy=ify,ily
             do ix=ifx,ilx
             do iz=ifz,ilz
                 i = (iz-cb%ifz) + (ix-cb%ifx)*cb%nz + (iy-cb%ify)*cb%nz*cb%nx +1
                 k = (iz-ifz)    + (ix-ifx)*nnz      + (iy-ify)*nnz*nnx +1
-                
+
                 v(i) = bv(k)
             enddo
             enddo
             enddo
         endif
-        
-    end subroutine
-
-    subroutine final(self)
-        type(t_field) :: self
-        
-        !deallocate(self%name)
-
-        call dealloc(self%vz,self%vx,self%vy)
-        call dealloc(self%szz,self%szx,self%szy,self%sxx,self%sxy,self%shh,self%p)
-
-        call dealloc(self%bnd%vz_top,  self%bnd%vz_bot)
-        call dealloc(self%bnd%vx_left, self%bnd%vx_right)
-        call dealloc(self%bnd%vy_front,self%bnd%vy_rear)
-        call dealloc(self%bnd%vx_top,  self%bnd%vx_bot)
-        call dealloc(self%bnd%vz_left, self%bnd%vz_right)
-
-        call dealloc(self%dvz_dz,self%dvz_dx,self%dvz_dy)
-        call dealloc(self%dvx_dz,self%dvx_dx,self%dvx_dy)
-        call dealloc(self%dvy_dz,self%dvy_dx,self%dvy_dy)
-        call dealloc(self%dszz_dz,self%dszx_dz)
-        call dealloc(self%dszx_dx,self%dsxx_dx)
-        call dealloc(self%dshh_dz,self%dshh_dx,self%dshh_dy)
-        call dealloc(self%dp_dz,self%dp_dx,self%dp_dy)
-
-        call dealloc(self%wavelet)
-
-        call dealloc(self%seismo)
-
-        if(allocated(self%bloom)) deallocate(self%bloom)
-
-        !snapshot
-    end subroutine
-
-    
-    logical function is_registered(self,chp,str)
-        class(t_field) :: self
-        type(t_checkpoint) :: chp
-        character(*) :: str
-
-        type(t_string),dimension(:),allocatable :: list
-
-        list=split(str)
-
-        do i=1,size(list)
-            is_registered=chp%check(self%name//'%'//list(i)%s)
-            if(.not.is_registered) return
-        enddo
-
-        do i=1,size(list)
-            select case (list(i)%s)
-            case ('seismo')
-                call chp%open(self%name//'%seismo')
-                call chp%read(self%seismo)
-                call chp%close
-                call hud('Read '//self%name//'%seismo from '//chp%name//', size='//num2str(size(self%seismo)))
-            case ('comp')
-                call chp%open(self%name//'%comp')
-                call chp%read(self%vz, self%vx, self%vy )
-                call chp%read(self%szz,self%szx,self%szy)
-                call chp%read(self%sxx,self%sxy,self%syy)
-                call chp%read(self%shh,self%p)
-                call chp%close
-                call hud('Read '//self%name//'%vz,vx,vy from '//chp%name//', size='//num2str(total_size(self%vz,self%vx,self%vy)))
-                call hud('Read '//self%name//'%szz,szx,szy from '//chp%name//', size='//num2str(total_size(self%szz,self%szx,self%szy)))
-                call hud('Read '//self%name//'%sxx,sxy,syy from '//chp%name//', size='//num2str(total_size(self%sxx,self%sxy,self%syy)))
-                call hud('Read '//self%name//'%shh,p from '//chp%name//', size='//num2str(total_size(self%shh,self%p)))
-            case ('boundary')
-                call chp%open(self%name//'%boundary')
-                call chp%read(self%bnd%vz_top,  self%bnd%vz_bot  )
-                call chp%read(self%bnd%vx_left, self%bnd%vx_right)
-                call chp%read(self%bnd%vy_front,self%bnd%vy_rear )
-                call chp%read(self%bnd%vx_top  ,self%bnd%vx_bot  )
-                call chp%read(self%bnd%vz_left ,self%bnd%vz_right)
-                call chp%close
-                call hud('Read '//self%name//'%boundary vz_top, vz_bot from '//chp%name//', size='//num2str(total_size(self%bnd%vz_top,self%bnd%vz_bot)))
-            end select
-
-        enddo
-
-    end function
-
-    subroutine register(self,chp,str)
-        class(t_field) :: self
-        type(t_checkpoint) :: chp
-        character(*) :: str
-
-        type(t_string),dimension(:),allocatable :: list
-
-        list=split(str)
-
-        do i=1,size(list)
-            select case (list(i)%s)
-            case ('seismo')
-                call chp%open(self%name//'%seismo')
-                call chp%write(self%seismo)
-                call chp%close
-            case ('comp')
-                call chp%open(self%name//'%comp')
-                call chp%write(self%vz, self%vx, self%vy )
-                call chp%write(self%szz,self%szx,self%szy)
-                call chp%write(self%sxx,self%sxy,self%syy)
-                call chp%write(self%shh,self%p)
-                call chp%close
-            case ('boundary')
-                call chp%open(self%name//'%boundary')
-                call chp%write(self%bnd%vz_top  ,self%bnd%vz_bot  )
-                call chp%write(self%bnd%vx_left ,self%bnd%vx_right)
-                call chp%write(self%bnd%vy_front,self%bnd%vy_rear )
-                call chp%write(self%bnd%vx_top  ,self%bnd%vx_bot  )
-                call chp%write(self%bnd%vz_left ,self%bnd%vz_right)
-                call chp%close
-            end select
-
-        enddo
 
     end subroutine
 
