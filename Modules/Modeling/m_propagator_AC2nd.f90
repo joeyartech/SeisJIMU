@@ -312,8 +312,8 @@ use m_cpml
         self%name=name
 
         if(allocated(correlate_gradient))then
-	        call alloc(self%gbuo, m%nz,m%nx,m%ny)
-        	call alloc(self%gikpa,m%nz,m%nx,m%ny)
+            call alloc(self%gbuo, m%nz,m%nx,m%ny)
+            call alloc(self%gikpa,m%nz,m%nx,m%ny)
         endif
 
         if(allocated(correlate_image))then
@@ -321,7 +321,7 @@ use m_cpml
         endif
 
         if(allocated(correlate_energy))then
-		  call alloc(self%epp,m%nz,m%nx,m%ny)
+          call alloc(self%epp,m%nz,m%nx,m%ny)
         endif
 
     end subroutine
